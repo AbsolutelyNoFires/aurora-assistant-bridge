@@ -46,8 +46,9 @@ TOOLS = [
         {"window": _window, "control": _control,
          "value": {"type": "string", "description": "Item to double-click, e.g. a tree path \"Propulsion > Engines > …\"."}},
         ["window", "control"]),
-    _fn("answer_dialog", "Press a button on the open message box, e.g. \"OK\", \"Yes\", \"No\".",
-        {"button": {"type": "string"}}, ["button"]),
+    _fn("answer_dialog", "Press a button on the open message box, e.g. \"OK\", \"Yes\", \"No\". Says how many "
+        "message boxes are still open; all=true presses that button on every open box.",
+        {"button": {"type": "string"}, "all": {"type": "boolean"}}, ["button"]),
 ]
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
@@ -145,6 +146,8 @@ async def _run(patch: PatchClient, name: str, a: dict):
         result = await _act(patch, name, a)
         if isinstance(result, dict) and result.get("status") == "error":
             return result
+        if isinstance(result, str) and result.startswith("error"):
+            return result
         await asyncio.sleep(0.3)
         after = await _snapshot(patch, window)
         effects = _effects(before, after, window, a.get("control"))
@@ -152,11 +155,32 @@ async def _run(patch: PatchClient, name: str, a: dict):
         text = [f"status: {result.get('status', 'done') if isinstance(result, dict) else result}"]
         if isinstance(result, dict) and result.get("status") == "running":
             text.append("the action is waiting on a window or message box it opened")
+        if isinstance(result, dict) and "remaining" in result:
+            text.append(f"answered {result['answered']}; message boxes still open: {result['remaining']}")
         for d in dialogs:
             text.append(f'message box open: "{d["message"]}" buttons: {", ".join(d["buttons"])} (use answer_dialog)')
         text += effects or ["no visible changes"]
         return "\n".join(text)
     return await _act(patch, name, a)
+
+
+async def _answer(patch: PatchClient, button: str, every: bool) -> dict | str:
+    """Press the button on the newest message box (on every box with every=True). The press is posted,
+    so wait until the box has closed before counting what is left: counting at once still listed it."""
+    dialogs = await patch.dialogs()
+    if not dialogs:
+        return "error: no message box is open"
+    answered = 0
+    while dialogs and answered < (30 if every else 1):
+        box = dialogs[-1]["id"]
+        await patch.answer_dialog(box, button)
+        answered += 1
+        for _ in range(10):
+            await asyncio.sleep(0.15)
+            dialogs = await patch.dialogs()
+            if all(d["id"] != box for d in dialogs):
+                break
+    return {"status": "done", "answered": answered, "remaining": len(dialogs)}
 
 
 async def _act(patch: PatchClient, name: str, a: dict):
@@ -179,8 +203,5 @@ async def _act(patch: PatchClient, name: str, a: dict):
     if name == "double_click":
         return await patch.action(a["window"], a["control"], "doubleclick", value=a.get("value"))
     if name == "answer_dialog":
-        dialogs = await patch.dialogs()
-        if not dialogs:
-            return "error: no message box is open"
-        return await patch.answer_dialog(dialogs[-1]["id"], a["button"])
+        return await _answer(patch, a["button"], bool(a.get("all")))
     return f"error: unknown tool {name}"

@@ -87,8 +87,8 @@ def build_server(cfg: Config) -> MCPServer:
         return await call("double_click", window=window, control=control, value=value)
 
     @server.tool(description=_describe("answer_dialog"))
-    async def answer_dialog(button: str) -> str:
-        return await call("answer_dialog", button=button)
+    async def answer_dialog(button: str, all: bool = False) -> str:
+        return await call("answer_dialog", button=button, all=all or None)
 
     @server.tool(description="Recent game activity (what the player and assistants did, with in-game dates), oldest first.")
     async def recent_activity(limit: int = 50) -> str:
