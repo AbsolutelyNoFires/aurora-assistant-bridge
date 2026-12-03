@@ -79,12 +79,12 @@ def build_server(cfg: Config) -> MCPServer:
         return await call("set_value", window=window, control=control, value=value)
 
     @server.tool(description=_describe("select"))
-    async def select(window: str, control: str, value: str) -> str:
-        return await call("select", window=window, control=control, value=value)
+    async def select(window: str, control: str, value: str | None = None, index: int | None = None) -> str:
+        return await call("select", window=window, control=control, value=value, index=index)
 
     @server.tool(description=_describe("double_click"))
-    async def double_click(window: str, control: str, value: str | None = None) -> str:
-        return await call("double_click", window=window, control=control, value=value)
+    async def double_click(window: str, control: str, value: str | None = None, index: int | None = None) -> str:
+        return await call("double_click", window=window, control=control, value=value, index=index)
 
     @server.tool(description=_describe("answer_dialog"))
     async def answer_dialog(button: str) -> str:

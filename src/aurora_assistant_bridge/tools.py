@@ -19,6 +19,8 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
 
 _window = {"type": "string", "description": "Window name as shown by list_windows, e.g. \"Class Design\" or \"Tactical Map\"."}
 _control = {"type": "string", "description": "Control name from read_window, e.g. \"cmdDesignTech\"."}
+_index = {"type": "integer", "description": "Item number from 0, instead of value. Counts every row, including "
+          "blank spacer rows that read_window leaves out. Use it when several items share the same text."}
 
 TOOLS = [
     _fn("list_windows", "List Aurora's open windows.", {}, []),
@@ -36,15 +38,17 @@ TOOLS = [
         {"window": _window, "control": _control}, ["window", "control"]),
     _fn("set_value", "Type into a text box or set a checkbox (value true/false).",
         {"window": _window, "control": _control, "value": {"type": "string"}}, ["window", "control", "value"]),
-    _fn("select", "Choose an item in a drop-down, list, tree or tab strip. Tree items use a path like \"Freighter > Freighter (8)\".",
-        {"window": _window, "control": _control, "value": {"type": "string"}}, ["window", "control", "value"]),
-    _fn("double_click", "Double-click an item in a list or tree (selects it first when value is given). "
+    _fn("select", "Choose an item in a drop-down, list, tree or tab strip, by value or index. Tree items use a path "
+        "like \"Freighter > Freighter (8)\".",
+        {"window": _window, "control": _control, "value": {"type": "string"}, "index": _index}, ["window", "control"]),
+    _fn("double_click", "Double-click an item in a list or tree (selects it first when value or index is given). "
         "In Class Design: double-clicking a component in tvComponents adds it to the class; to remove one, "
         "first set rdoClass (\"Class Components\") to true, which shows the class's own components in tvInClass, "
         "and double-click it there (set rdoRace to true to go back). The 1/5/20/100 radio buttons "
         "(rdo1, rdo5, rdo20, rdo100) set how many are added or removed per double-click.",
         {"window": _window, "control": _control,
-         "value": {"type": "string", "description": "Item to double-click, e.g. a tree path \"Propulsion > Engines > …\"."}},
+         "value": {"type": "string", "description": "Item to double-click, e.g. a tree path \"Propulsion > Engines > …\"."},
+         "index": _index},
         ["window", "control"]),
     _fn("answer_dialog", "Press a button on the open message box, e.g. \"OK\", \"Yes\", \"No\".",
         {"button": {"type": "string"}}, ["button"]),
@@ -175,9 +179,11 @@ async def _act(patch: PatchClient, name: str, a: dict):
     if name == "set_value":
         return await patch.action(a["window"], a["control"], "set", value=a["value"])
     if name == "select":
-        return await patch.action(a["window"], a["control"], "select", value=a["value"])
+        if a.get("value") is None and a.get("index") is None:
+            return "error: give value or index"
+        return await patch.action(a["window"], a["control"], "select", value=a.get("value"), index=a.get("index"))
     if name == "double_click":
-        return await patch.action(a["window"], a["control"], "doubleclick", value=a.get("value"))
+        return await patch.action(a["window"], a["control"], "doubleclick", value=a.get("value"), index=a.get("index"))
     if name == "answer_dialog":
         dialogs = await patch.dialogs()
         if not dialogs:
