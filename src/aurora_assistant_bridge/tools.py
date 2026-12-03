@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 
-from .journal import _flatten, humanize
+from .journal import humanize
 from .patch_client import PatchClient, PatchError
 
 MAX_RESULT_CHARS = 12000
@@ -82,6 +82,75 @@ async def run_tool(patch: PatchClient, name: str, args: dict) -> str:
 ACTIONS = {"click", "set_value", "select", "double_click", "answer_dialog"}
 MAX_CHANGES = 12
 MAX_LINE_DIFF = 10
+MAX_ROWS = 10
+
+
+def _clean(s: str) -> str:
+    return re.sub(r"\s{2,}", "  ", s.strip())
+
+
+def _row(cells: list) -> str:
+    return " | ".join(_clean(c) for c in cells if c and c.strip())
+
+
+def _state(node: dict, state: dict):
+    """Flatten a form tree for diffing: "name|label" -> text, plus "name|label|rows" -> ("rows", [row, ...])
+    for lists, so a change in any row shows (not just the first three), and every named label, since
+    labels carry most of Aurora's computed numbers whether or not they have a caption."""
+    name = node.get("name")
+    kind = node.get("kind")
+    key = f'{name}|{node.get("label") or ""}'
+    value = None
+    if kind in ("TextBox", "RichTextBox", "ComboBox", "NumericUpDown"):
+        value = node.get("value")
+    elif kind == "Label":
+        value = node.get("text")
+    elif kind in ("CheckBox", "RadioButton"):
+        value = "on" if node.get("checked") else "off"
+    elif kind == "TabControl":
+        value = node.get("selectedTab")
+    elif kind == "TreeView":
+        value = (node.get("selected") or "").replace("\\", " > ")
+    elif kind == "ListBox":
+        items = node.get("items") or []
+        value = ", ".join(items[i] for i in node.get("selectedIndices", []) if i < len(items))
+        if name:
+            state[key + "|rows"] = ("rows", [_clean(i) for i in items])
+    elif kind in ("ListView", "DataGridView"):
+        rows = [_row(r) for r in node.get("rows", [])]
+        if name:
+            state[key + "|rows"] = ("rows", rows)
+        value = " / ".join(rows[i] for i in node.get("selectedIndices") or [] if i < len(rows))
+    if name and value is not None:
+        state[key] = str(value)
+    for child in node.get("children", []):
+        _state(child, state)
+
+
+def _list_diff(label: str, old: list, new: list) -> str | None:
+    """Changed rows by index when the row count holds (row numbers as select's index uses them),
+    otherwise removed/added rows; a summary when most of the list was replaced."""
+    if old == new:
+        return None
+    filled = [r for r in new if r]
+    if len(old) == len(new):
+        changed = [i for i in range(len(old)) if old[i] != new[i]]
+        if len(changed) > MAX_ROWS and len(changed) * 2 > len(filled):
+            return f"{label}: list replaced, {len(filled)} rows (first: " + "; ".join(filled[:3]) + ")"
+        lines = [f'  row {i}: "{old[i][:150]}" → "{new[i][:150]}"' for i in changed[:MAX_ROWS]]
+        if len(changed) > MAX_ROWS:
+            lines.append(f"  (+{len(changed) - MAX_ROWS} more rows changed)")
+        return f"{label} changed:\n" + "\n".join(lines)
+    removed = [r for r in old if r and r not in new]
+    added = [(i, r) for i, r in enumerate(new) if r and r not in old]
+    head = f"{label}: {len([r for r in old if r])} → {len(filled)} rows"
+    if len(removed) + len(added) > 2 * MAX_ROWS and len(removed) * 2 > len([r for r in old if r]):
+        return head + " (list replaced; first: " + "; ".join(filled[:3]) + ")"
+    lines = [f"  - {r[:150]}" for r in removed[:MAX_ROWS]] + [f"  + row {i}: {r[:150]}" for i, r in added[:MAX_ROWS]]
+    more = max(0, len(removed) - MAX_ROWS) + max(0, len(added) - MAX_ROWS)
+    if more:
+        lines.append(f"  (+{more} more)")
+    return head + (":\n" + "\n".join(lines) if lines else "")
 
 
 async def _snapshot(patch: PatchClient, window: str | None) -> tuple[dict, dict]:
@@ -98,7 +167,7 @@ async def _snapshot(patch: PatchClient, window: str | None) -> tuple[dict, dict]
             continue
         try:
             flat: dict = {}
-            _flatten(await patch.form_json(name), flat, raw=True)
+            _state(await patch.form_json(name), flat)
             state.update({f"{name}|{k}": v for k, v in flat.items()})
         except Exception:
             pass
@@ -117,9 +186,20 @@ def _effects(before: tuple[dict, dict], after: tuple[dict, dict], window: str | 
     for key, new in state_a.items():
         old = state_b.get(key)
         win, ctl, label = key.split("|", 2)
-        if old is None or old == new or (ctl == touched and win == window):
+        if old is None or old == new:
             continue
+        rows = label.endswith("|rows")
+        label = label[:-5] if rows else label
         label = (label or humanize(ctl)) + ("" if win == window else f" in {win}")
+        if rows:
+            d = _list_diff(f"{label} ({ctl})", old[1], new[1])
+            if d:
+                changes.append(d)
+            continue
+        if ctl == touched and win == window:
+            # The acted-on control first, so set_value and tab switches confirm what the game now shows.
+            changes.insert(0, f'{label} ({ctl}) now: "{new[:120]}" (was "{old[:120]}")')
+            continue
         if "\n" in old or "\n" in new:
             ol = [l.strip() for l in old.splitlines() if l.strip()]
             nl = [l.strip() for l in new.splitlines() if l.strip()]
